@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Track Ngôi Sao Xanh 2026</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8; --accent:#22c55e; --border:#334155; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:20px; }
+    .wrap { max-width:1100px; margin:0 auto; }
+    header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; margin-bottom:20px; }
+    h1 { margin:0; font-size:20px; }
+    select, button { background:var(--card); color:var(--text); border:1px solid var(--border); padding:8px 12px; border-radius:8px; font-size:14px; }
+    button { cursor:pointer; }
+    .meta { color:var(--muted); font-size:13px; margin-bottom:16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:20px; }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th, td { padding:10px 8px; border-bottom:1px solid var(--border); text-align:left; }
+    th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
+    .delta-pos { color:var(--accent); font-weight:600; }
+    .muted { color:var(--muted); font-size:12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Track Vote Ngôi Sao Xanh 2026</h1>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <select id="eventSelect"></select>
+        <button id="refreshBtn">Tải lại</button>
+      </div>
+    </header>
+    <div id="meta" class="meta">Đang tải dữ liệu...</div>
+
+    <div class="card">
+      <canvas id="trendChart" height="110"></canvas>
+    </div>
+
+    <div class="card" style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Thí sinh</th>
+            <th>Vai / Phim</th>
+            <th class="num">Tổng vote</th>
+            <th class="num">Δ lần trước</th>
+            <th class="num">Cách Top 1</th>
+            <th class="num">24h</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = "https://YOUR_PROJECT.supabase.co";
+    const SUPABASE_ANON_KEY = "YOUR_ANON_KEY";
+    const COLORS = ["#22c55e", "#38bdf8", "#f59e0b", "#a78bfa", "#fb7185"];
+    let chart;
+
+    async function sbGet(path) {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+        headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
+      });
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    }
+
+    async function loadEvents() {
+      const events = await sbGet("events?select=*&order=sort_order.asc");
+      const sel = document.getElementById("eventSelect");
+      sel.innerHTML = events.map(e => `<option value="${e.event_id}">${e.name_vi}</option>`).join("");
+      sel.onchange = () => loadSnapshots(sel.value);
+      document.getElementById("refreshBtn").onclick = () => loadSnapshots(sel.value);
+      if (events.length) loadSnapshots(events[0].event_id);
+    }
+
+    async function loadSnapshots(eventId) {
+      document.getElementById("meta").textContent = "Đang tải...";
+      const rows = await sbGet(
+        `vote_snapshots?select=*&event_id=eq.${encodeURIComponent(eventId)}&order=captured_at.desc&limit=1500`
+      );
+      if (!rows.length) {
+        document.getElementById("meta").textContent = "Chưa có dữ liệu cho hạng mục này.";
+        document.getElementById("tbody").innerHTML = "";
+        if (chart) chart.destroy();
+        return;
+      }
+
+      const times = [...new Set(rows.map(r => r.captured_at))].sort();
+      const latestT = times[times.length - 1];
+      const prevT = times.length > 1 ? times[times.length - 2] : null;
+
+      const latest = rows.filter(r => r.captured_at === latestT).sort((a, b) => (a.rank ?? 999) - (b.rank ?? 999));
+      const prevMap = new Map(
+        prevT ? rows.filter(r => r.captured_at === prevT).map(r => [r.candidate_id, r.total_votes]) : []
+      );
+
+      const fmtTime = iso => new Date(iso).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" });
+      document.getElementById("meta").textContent =
+        `Cập nhật gần nhất: ${fmtTime(latestT)} | Số mốc lưu: ${times.length} | Tổng thí sinh: ${latest.length}`;
+
+      document.getElementById("tbody").innerHTML = latest.map(r => {
+        const prev = prevMap.has(r.candidate_id) ? prevMap.get(r.candidate_id) : null;
+        const delta = prev !== null ? r.total_votes - prev : null;
+        return `
+          <tr>
+            <td>${r.rank ?? "-"}</td>
+            <td><strong>${r.name}</strong><div class="muted">${r.candidate_id}</div></td>
+            <td class="muted">${r.represented_by ?? ""}</td>
+            <td class="num">${Number(r.total_votes).toLocaleString("vi-VN")}</td>
+            <td class="num ${delta > 0 ? "delta-pos" : ""}">${delta === null ? "-" : (delta > 0 ? "+" : "") + delta.toLocaleString("vi-VN")}</td>
+            <td class="num">${Number(r.top1_gap ?? 0).toLocaleString("vi-VN")}</td>
+            <td class="num">${Number(r.votes_last_24h ?? 0).toLocaleString("vi-VN")}</td>
+          </tr>`;
+      }).join("");
+
+      const top5 = latest.slice(0, 5);
+      const byTimeCand = new Map(rows.map(r => [`${r.captured_at}|${r.candidate_id}`, r.total_votes]));
+      const datasets = top5.map((c, i) => ({
+        label: `${c.name} (${c.candidate_id})`,
+        data: times.map(t => byTimeCand.get(`${t}|${c.candidate_id}`) ?? null),
+        borderColor: COLORS[i % COLORS.length],
+        backgroundColor: COLORS[i % COLORS.length],
+        tension: 0.25,
+        spanGaps: true
+      }));
+
+      if (chart) chart.destroy();
+      chart = new Chart(document.getElementById("trendChart"), {
+        type: "line",
+        data: { labels: times.map(t => new Date(t).toLocaleTimeString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit" })), datasets },
+        options: {
+          responsive: true,
+          plugins: { legend: { labels: { color: "#f8fafc" } } },
+          scales: {
+            x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
+            y: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } }
+          }
+        }
+      });
+    }
+
+    loadEvents().catch(err => {
+      document.getElementById("meta").textContent = "Lỗi tải dữ liệu: " + err.message;
+    });
+  </script>
+</body>
+</html>
